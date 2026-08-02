@@ -16,6 +16,7 @@ class HospitalEnv:
 
     STEPS_PER_HOUR = 10
     MEDICINE_HOURS = (0, 12)
+    INSTRUCTION_WAIT_STEPS = 3
 
     def __init__(self, num_cleaners: int = 3, seed: Optional[int] = 7):
         self.width = 10
@@ -47,9 +48,13 @@ class HospitalEnv:
         # Simulation state
         self.time_step = 0
         self.emergency_active = False
+        self.emergency_phase = None
         self.emergency_start_time = None
+        self.staff_called_time = None
         self.last_emergency_time = -100
         self.patient_waiting_times = []
+        self.emergency_event_times = []
+        self.interrupted_nurse_goal = None
         self.nurse_has_medicine = False
         self.cleanliness_history = []
         self.nurse_goal = None
@@ -256,16 +261,35 @@ class HospitalEnv:
         return False
 
     def call_staff(self) -> bool:
-        if self.nurse_pos == self.phone_pos and self.emergency_active:
-            print(f"[EMERGENCY] Nurse called staff from phone at {self.nurse_pos}")
-            resolved = self.resolve_emergency()
-
-            if resolved:
-                print(f"[EMERGENCY] Waiting time history: {self.patient_waiting_times}")
-
-            return resolved
+        if (
+            self.nurse_pos == self.phone_pos
+            and self.emergency_active
+            and self.emergency_phase == "responding"
+        ):
+            self.emergency_phase = "waiting"
+            self.staff_called_time = self.time_step
+            print(
+                f"[EMERGENCY] Nurse called staff from phone "
+                f"at {self.nurse_pos}"
+            )
+            return True
 
         return False
+
+    def wait_for_instructions(self) -> bool:
+        if (
+            not self.emergency_active
+            or self.emergency_phase != "waiting"
+            or self.staff_called_time is None
+        ):
+            return False
+
+        waited_steps = self.time_step - self.staff_called_time
+
+        if waited_steps >= self.INSTRUCTION_WAIT_STEPS:
+            return self.resolve_emergency()
+
+        return True
 
     # Cleaner actions
     def pickup_garbage(self, cleaner_name: str) -> bool:
@@ -388,23 +412,50 @@ class HospitalEnv:
             and self.rng.random() < probability
         ):
             self.emergency_active = True
+            self.emergency_phase = "responding"
             self.emergency_start_time = self.time_step
-            print(f"[EMERGENCY] Emergency triggered at time step {self.time_step}")
+            self.emergency_event_times.append(self.time_step)
+
+            if self.nurse_has_medicine:
+                self.interrupted_nurse_goal = "deliver_medicine"
+            elif self.medicine_due:
+                self.interrupted_nurse_goal = "collect_medicine"
+            else:
+                self.interrupted_nurse_goal = "idle"
+
+            print(
+                f"[EMERGENCY] Emergency triggered at "
+                f"time step {self.time_step}"
+            )
             return True
 
         return False
     
     def resolve_emergency(self) -> bool:
-        if self.emergency_active:
-            wait_time = self.time_step - self.emergency_start_time
-            self.patient_waiting_times.append(wait_time)
-            print(f"[EMERGENCY] Emergency resolved. Patient waited {wait_time} steps.")
-            self.emergency_active = False
-            self.emergency_start_time = None
-            self.last_emergency_time = self.time_step
-            return True
+        if not self.emergency_active:
+            return False
 
-        return False
+        wait_time = self.time_step - self.emergency_start_time
+        self.patient_waiting_times.append(wait_time)
+
+        print(
+            f"[EMERGENCY] Emergency resolved. "
+            f"Patient waited {wait_time} steps."
+        )
+        print(
+            f"[EMERGENCY] Waiting time history: "
+            f"{self.patient_waiting_times}"
+        )
+
+        self.emergency_active = False
+        self.emergency_phase = None
+        self.emergency_start_time = None
+        self.staff_called_time = None
+        self.last_emergency_time = self.time_step
+
+        self.nurse_goal = self.interrupted_nurse_goal
+        self.interrupted_nurse_goal = None
+        return True
 
     # Environment update per simulation step
     def step_environment(self, garbage_interval: int = 5) -> None:
@@ -542,38 +593,55 @@ class HospitalEnv:
     # Autonomous nurse decision function
     def nurse_step(self):
         """
-        One autonomous nurse decision.
+        Execute one nurse decision.
 
         Priority:
-        1. Emergency: go to phone and call staff
-        2. Get medicine: go to medicine location and pick up medicine
-        3. Deliver medicine: go to patient and deliver medicine
+        1. Respond to an emergency and wait for instructions.
+        2. Collect medicine when a scheduled delivery is due.
+        3. Locate the patient and deliver carried medicine.
+        4. Remain idle when no task is pending.
         """
 
-        # Emergency has highest priority
         if self.emergency_active:
-            if self.nurse_pos != self.phone_pos:
-                self.move_robot_towards("nurse", self.phone_pos)
-            else:
-                self.call_staff()
+            self.nurse_goal = "emergency"
+
+            # Supports deterministic tests that activate an emergency directly.
+            if self.emergency_phase is None:
+                self.emergency_phase = "responding"
+
+            if self.emergency_phase == "responding":
+                if self.nurse_pos != self.phone_pos:
+                    self.move_robot_towards("nurse", self.phone_pos)
+                else:
+                    self.call_staff()
+
+            elif self.emergency_phase == "waiting":
+                self.wait_for_instructions()
+
             return
 
-        # Medicine task
         if self.medicine_due and not self.nurse_has_medicine:
+            self.nurse_goal = "collect_medicine"
+
             if self.nurse_pos != self.medicine_pos:
                 self.move_robot_towards("nurse", self.medicine_pos)
             else:
                 self.pickup_medicine()
+
             return
 
-        # Deliver medicine
         if self.nurse_has_medicine:
+            self.nurse_goal = "deliver_medicine"
+
             if self.nurse_pos != self.patient_pos:
                 self.move_robot_towards("nurse", self.patient_pos)
             else:
                 self.deliver_medicine()
+
             return
-    
+
+        self.nurse_goal = "idle"
+
     # Autonomous cleaner decision function
     def cleaner_step(self, cleaner_name: str):
         """

@@ -69,6 +69,45 @@ class HospitalEnvTests(unittest.TestCase):
         self.assertEqual(len(env.patient_waiting_times), 1)
         self.assertGreater(env.patient_waiting_times[0], 0)
 
+    def test_nurse_waits_then_resumes_interrupted_task(self):
+        env = HospitalEnv(num_cleaners=3, seed=7)
+
+        # Start at the phone to isolate the call-and-wait behaviour.
+        env.nurse_pos = env.phone_pos
+        env.nurse_goal = "collect_medicine"
+        env.interrupted_nurse_goal = "collect_medicine"
+        env.emergency_active = True
+        env.emergency_phase = "responding"
+        env.emergency_start_time = env.time_step
+
+        # Calling staff must begin waiting, not resolve the emergency.
+        env.nurse_step()
+
+        self.assertTrue(env.emergency_active)
+        self.assertEqual(env.emergency_phase, "waiting")
+        self.assertEqual(env.staff_called_time, env.time_step)
+
+        # The emergency remains active before the required wait finishes.
+        for _ in range(env.INSTRUCTION_WAIT_STEPS - 1):
+            env.time_step += 1
+            env.nurse_step()
+            self.assertTrue(env.emergency_active)
+
+        # The final waiting step provides the instruction and resolves it.
+        env.time_step += 1
+        env.nurse_step()
+
+        self.assertFalse(env.emergency_active)
+        self.assertIsNone(env.emergency_phase)
+        self.assertEqual(env.nurse_goal, "collect_medicine")
+
+        # On the next decision, the nurse resumes travelling for medicine.
+        position_before_resuming = env.nurse_pos
+        env.nurse_step()
+
+        self.assertEqual(env.nurse_goal, "collect_medicine")
+        self.assertNotEqual(env.nurse_pos, position_before_resuming)
+
     def test_cleaners_collect_garbage(self):
         env = HospitalEnv(num_cleaners=3, seed=7)
         garbage_collected = False
