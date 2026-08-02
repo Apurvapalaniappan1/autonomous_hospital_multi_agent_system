@@ -14,6 +14,9 @@ class HospitalEnv:
         "east": (1, 0),
     }
 
+    STEPS_PER_HOUR = 10
+    MEDICINE_HOURS = (0, 12)
+
     def __init__(self, num_cleaners: int = 3, seed: Optional[int] = 7):
         self.width = 10
         self.height = 10
@@ -50,7 +53,40 @@ class HospitalEnv:
         self.nurse_has_medicine = False
         self.cleanliness_history = []
         self.nurse_goal = None
+
+        # Medicine is first due at 00:00, then every 12 simulation hours.
+        self.medicine_due = True
         self.medicine_delivered = False
+        self.medicine_delivery_times = []
+        self.last_medicine_schedule_step = 0
+
+    @property
+    def current_hour(self) -> int:
+        return (self.time_step // self.STEPS_PER_HOUR) % 24
+
+    @property
+    def current_minute(self) -> int:
+        step_within_hour = self.time_step % self.STEPS_PER_HOUR
+        return step_within_hour * (60 // self.STEPS_PER_HOUR)
+
+    @property
+    def current_time(self) -> str:
+        return f"{self.current_hour:02d}:{self.current_minute:02d}"
+
+    def update_medicine_schedule(self) -> bool:
+        medicine_time_reached = (
+            self.current_hour in self.MEDICINE_HOURS
+            and self.current_minute == 0
+        )
+        new_schedule = self.time_step != self.last_medicine_schedule_step
+
+        if medicine_time_reached and new_schedule:
+            self.medicine_due = True
+            self.medicine_delivered = False
+            self.last_medicine_schedule_step = self.time_step
+            return True
+
+        return False
 
     @property
     def walls(self) -> Set[Position]:
@@ -199,7 +235,11 @@ class HospitalEnv:
 
     # Nurse actions
     def pickup_medicine(self) -> bool:
-        if self.nurse_pos == self.medicine_pos and not self.nurse_has_medicine:
+        if (
+            self.nurse_pos == self.medicine_pos
+            and self.medicine_due
+            and not self.nurse_has_medicine
+        ):
             self.nurse_has_medicine = True
             return True
 
@@ -208,7 +248,9 @@ class HospitalEnv:
     def deliver_medicine(self) -> bool:
         if self.nurse_pos == self.patient_pos and self.nurse_has_medicine:
             self.nurse_has_medicine = False
+            self.medicine_due = False
             self.medicine_delivered = True
+            self.medicine_delivery_times.append(self.time_step)
             return True
 
         return False
@@ -367,6 +409,7 @@ class HospitalEnv:
     # Environment update per simulation step
     def step_environment(self, garbage_interval: int = 5) -> None:
         self.time_step += 1
+        self.update_medicine_schedule()
 
         self.move_patient_randomly()
         self.trigger_emergency_randomly()
@@ -516,7 +559,7 @@ class HospitalEnv:
             return
 
         # Medicine task
-        if not self.nurse_has_medicine and not self.medicine_delivered:
+        if self.medicine_due and not self.nurse_has_medicine:
             if self.nurse_pos != self.medicine_pos:
                 self.move_robot_towards("nurse", self.medicine_pos)
             else:

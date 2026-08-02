@@ -32,6 +32,26 @@ class HospitalEnvTests(unittest.TestCase):
         self.assertTrue(env.medicine_delivered)
         self.assertFalse(env.nurse_has_medicine)
 
+    def test_nurse_delivers_medicine_twice_per_day(self):
+        env = HospitalEnv(num_cleaners=3, seed=7)
+
+        # Isolate the medicine schedule from unrelated random events.
+        env.move_patient_randomly = lambda probability=0.05: False
+        env.trigger_emergency_randomly = (
+            lambda probability=0.02, cooldown_steps=20: False
+        )
+
+        # Run from the initial 00:00 delivery through 23:54.
+        for _ in range(239):
+            env.step_environment(garbage_interval=0)
+            env.nurse_step()
+            self.assert_valid_robot_positions(env)
+
+        self.assertEqual(len(env.medicine_delivery_times), 2)
+        self.assertLess(env.medicine_delivery_times[0], 120)
+        self.assertGreaterEqual(env.medicine_delivery_times[1], 120)
+        self.assertLess(env.medicine_delivery_times[1], 240)
+
     def test_nurse_prioritizes_and_resolves_emergency(self):
         env = HospitalEnv(num_cleaners=3, seed=7)
         env.emergency_active = True
