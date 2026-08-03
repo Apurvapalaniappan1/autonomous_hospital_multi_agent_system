@@ -148,6 +148,34 @@ class HospitalEnvTests(unittest.TestCase):
 
         self.assertTrue(garbage_collected)
 
+    def test_cleaners_reserve_distinct_dirty_tiles(self):
+        env = HospitalEnv(num_cleaners=3, seed=7)
+
+        assigned_targets = {
+            cleaner_name: env.assign_cleaner_target(cleaner_name)
+            for cleaner_name in env.cleaner_positions
+        }
+
+        self.assertTrue(
+            all(target is not None for target in assigned_targets.values())
+        )
+        self.assertEqual(
+            len(set(assigned_targets.values())),
+            len(assigned_targets),
+        )
+
+        for target in assigned_targets.values():
+            self.assertIn(target, env.dirty_tiles)
+
+        # Collecting garbage releases its reservation.
+        cleaner_name = "cleaner1"
+        target = assigned_targets[cleaner_name]
+        env.cleaner_positions[cleaner_name] = target
+
+        self.assertTrue(env.pickup_garbage(cleaner_name))
+        self.assertNotIn(target, env.dirty_tiles)
+        self.assertNotIn(target, env.cleaner_targets.values())
+
     def test_robots_avoid_walls_and_collisions(self):
         env = HospitalEnv(num_cleaners=3, seed=7)
 

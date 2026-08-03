@@ -45,6 +45,12 @@ class HospitalEnv:
             cleaner_name: 0 for cleaner_name in self.cleaner_positions
         }
 
+        # One active dirty-tile reservation per cleaning robot.
+        self.cleaner_targets: Dict[str, Optional[Position]] = {
+            cleaner_name: None
+            for cleaner_name in self.cleaner_positions
+        }
+
         # Simulation state
         self.time_step = 0
         self.emergency_active = False
@@ -323,6 +329,11 @@ class HospitalEnv:
         if pos in self.dirty_tiles and self.cleaner_loads[cleaner_name] < 2:
             self.dirty_tiles.remove(pos)
             self.cleaner_loads[cleaner_name] += 1
+
+            for name, target in self.cleaner_targets.items():
+                if target == pos:
+                    self.cleaner_targets[name] = None
+
             return True
 
         return False
@@ -338,6 +349,84 @@ class HospitalEnv:
             return True
 
         return False
+
+    def release_cleaner_target(self, cleaner_name: str) -> None:
+        if cleaner_name not in self.cleaner_targets:
+            raise ValueError(f"Unknown cleaner name: {cleaner_name}")
+
+        self.cleaner_targets[cleaner_name] = None
+
+    def assign_cleaner_target(
+        self,
+        cleaner_name: str,
+        excluded_targets: Optional[Set[Position]] = None,
+    ) -> Optional[Position]:
+        if cleaner_name not in self.cleaner_positions:
+            raise ValueError(f"Unknown cleaner name: {cleaner_name}")
+
+        excluded_targets = excluded_targets or set()
+
+        # Remove reservations for garbage that no longer exists.
+        for name, target in self.cleaner_targets.items():
+            if target is not None and target not in self.dirty_tiles:
+                self.cleaner_targets[name] = None
+
+        current_target = self.cleaner_targets[cleaner_name]
+
+        if (
+            current_target in self.dirty_tiles
+            and current_target not in excluded_targets
+        ):
+            return current_target
+
+        self.cleaner_targets[cleaner_name] = None
+
+        reserved_by_others = {
+            target
+            for name, target in self.cleaner_targets.items()
+            if name != cleaner_name and target is not None
+        }
+
+        candidates = (
+            self.dirty_tiles
+            - reserved_by_others
+            - excluded_targets
+        )
+
+        cleaner_pos = self.cleaner_positions[cleaner_name]
+        reachable_targets = []
+
+        for target in sorted(candidates):
+            path = self.find_path(
+                cleaner_pos,
+                target,
+                robot_name=cleaner_name,
+            )
+
+            if path:
+                reachable_targets.append((len(path), target))
+
+        if not reachable_targets:
+            return None
+
+        _, selected_target = min(reachable_targets)
+        self.cleaner_targets[cleaner_name] = selected_target
+        return selected_target
+
+    def move_cleaner_to_target(self, cleaner_name: str) -> bool:
+        target = self.cleaner_targets.get(cleaner_name)
+
+        if target is None:
+            return False
+
+        if target not in self.dirty_tiles:
+            self.release_cleaner_target(cleaner_name)
+            return False
+
+        if self.cleaner_positions[cleaner_name] == target:
+            return False
+
+        return self.move_robot_towards(cleaner_name, target)
 
     # Perception within one grid cell in all directions
     def get_percepts(self, robot_name: str) -> list[str]:
@@ -734,13 +823,15 @@ class HospitalEnv:
     # Autonomous cleaner decision function
     def cleaner_step(self, cleaner_name: str):
         """
-        One autonomous cleaner decision.
+        Execute one cleaner decision.
 
         Priority:
-        1. If carrying 2 pieces of garbage, go to trash can and drop garbage.
-        2. If standing on a dirty tile, pick up garbage.
-        3. If dirty tiles exist, move toward the nearest dirty tile.
-        4. If no dirty tiles exist, stay idle.
+        1. Drop carried garbage when already at the trash station.
+        2. Return to the trash station when carrying two pieces.
+        3. Collect garbage from the current tile.
+        4. Reserve and approach an unclaimed dirty tile.
+        5. Deposit a partial load when no target remains.
+        6. Remain idle when no work is pending.
         """
 
         if cleaner_name not in self.cleaner_positions:
@@ -749,43 +840,36 @@ class HospitalEnv:
         cleaner_pos = self.cleaner_positions[cleaner_name]
         cleaner_load = self.cleaner_loads[cleaner_name]
 
-        # If cleaner is already at the trash can, drop any carried garbage immediately
         if cleaner_pos == self.phone_pos and cleaner_load > 0:
+            self.release_cleaner_target(cleaner_name)
             self.drop_garbage(cleaner_name)
             return
 
-        # If the cleaner is full, go to trash can and empty load
         if cleaner_load >= 2:
-            if cleaner_pos != self.phone_pos:
-                self.move_robot_towards(cleaner_name, self.phone_pos)
-            else:
-                self.drop_garbage(cleaner_name)
+            self.release_cleaner_target(cleaner_name)
+            self.move_robot_towards(
+                cleaner_name,
+                self.phone_pos,
+            )
             return
 
-        # If cleaner is standing on dirty tile, pick it up
         if cleaner_pos in self.dirty_tiles:
             self.pickup_garbage(cleaner_name)
             return
 
-        # If there are dirty tiles, move toward the nearest reachable dirty tile
-        if self.dirty_tiles:
-            nearest_dirty = None
-            shortest_path = None
+        target = self.assign_cleaner_target(cleaner_name)
 
-            for dirty_pos in self.dirty_tiles:
-                path = self.find_path(cleaner_pos, dirty_pos, robot_name=cleaner_name)
-
-                if path and (shortest_path is None or len(path) < len(shortest_path)):
-                    shortest_path = path
-                    nearest_dirty = dirty_pos
-
-            if nearest_dirty is not None:
-                self.move_robot_towards(cleaner_name, nearest_dirty)
-
+        if target is not None:
+            self.move_cleaner_to_target(cleaner_name)
             return
 
-        # If no dirty tiles exist, cleaner waits
-        return
+        if cleaner_load > 0:
+            self.release_cleaner_target(cleaner_name)
+            self.move_robot_towards(
+                cleaner_name,
+                self.phone_pos,
+            )
+            return
 
     # ASCII visualization
     def render_ascii(self) -> None:
