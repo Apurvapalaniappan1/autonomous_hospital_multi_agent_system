@@ -14,10 +14,10 @@
 
 // Announce a new reservation to both peer cleaners.
 
-+assigned(X, Y)
++assigned_tile(TileId)
     : two_peers & peer_one(PeerOne) & peer_two(PeerTwo) <-
-    .send(PeerOne, tell, claimed(X, Y));
-    .send(PeerTwo, tell, claimed(X, Y)).
+    .send(PeerOne, tell, claimed_tile(TileId));
+    .send(PeerTwo, tell, claimed_tile(TileId)).
 
 // Deposit carried garbage when already at the trash station.
 

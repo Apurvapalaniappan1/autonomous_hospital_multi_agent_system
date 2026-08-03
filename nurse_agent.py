@@ -19,6 +19,18 @@ class NurseAgent(BDIAgent):
         self.env = env
         super().__init__(jid, password, "nurse_logic.asl")
 
+    def sync_state_belief(self, name, enabled):
+        current_beliefs = {
+            belief.split("[")[0]
+            for belief in self.bdi.get_beliefs()
+        }
+        belief_exists = name in current_beliefs
+
+        if enabled and not belief_exists:
+            self.bdi.set_belief(name)
+        elif not enabled and belief_exists:
+            self.bdi.remove_belief(name)
+
     def update_beliefs_from_perception(self):
         self.env.update_nurse_patient_knowledge()
         current_beliefs = list(self.bdi.get_beliefs())
@@ -38,10 +50,8 @@ class NurseAgent(BDIAgent):
                 or belief_name.startswith("time_step(")
             )
 
-            if (
-                is_environment_percept
-                or belief_name in self.STATE_BELIEFS
-            ):
+            if is_environment_percept:
+
                 try:
                     self.bdi.remove_belief(belief_name)
                 except Exception:
@@ -50,34 +60,35 @@ class NurseAgent(BDIAgent):
         for percept in self.env.get_percepts("nurse"):
             self.bdi.set_belief(percept)
 
-        if self.env.emergency_active:
-            self.bdi.set_belief("emergency")
+        state = {
+            "emergency": self.env.emergency_active,
+            "emergency_responding": (
+                self.env.emergency_active
+                and self.env.emergency_phase == "responding"
+            ),
+            "waiting_for_instructions": (
+                self.env.emergency_active
+                and self.env.emergency_phase == "waiting"
+            ),
+            "medicine_due": self.env.medicine_due,
+            "has_medicine": self.env.nurse_has_medicine,
+            "medicine_delivered": self.env.medicine_delivered,
+            "patient_known": (
+                self.env.nurse_known_patient_pos is not None
+            ),
+            "at_medicine": (
+                self.env.nurse_pos == self.env.medicine_pos
+            ),
+            "at_phone": (
+                self.env.nurse_pos == self.env.phone_pos
+            ),
+            "at_patient": (
+                self.env.nurse_pos == self.env.patient_pos
+            ),
+        }
 
-            if self.env.emergency_phase == "responding":
-                self.bdi.set_belief("emergency_responding")
-            elif self.env.emergency_phase == "waiting":
-                self.bdi.set_belief("waiting_for_instructions")
-
-        if self.env.medicine_due:
-            self.bdi.set_belief("medicine_due")
-
-        if self.env.nurse_has_medicine:
-            self.bdi.set_belief("has_medicine")
-
-        if self.env.medicine_delivered:
-            self.bdi.set_belief("medicine_delivered")
-
-        if self.env.nurse_known_patient_pos is not None:
-            self.bdi.set_belief("patient_known")
-
-        if self.env.nurse_pos == self.env.medicine_pos:
-            self.bdi.set_belief("at_medicine")
-
-        if self.env.nurse_pos == self.env.phone_pos:
-            self.bdi.set_belief("at_phone")
-
-        if self.env.nurse_pos == self.env.patient_pos:
-            self.bdi.set_belief("at_patient")
+        for belief_name, enabled in state.items():
+            self.sync_state_belief(belief_name, enabled)
 
     def add_custom_actions(self, actions):
         def refresh_beliefs():
