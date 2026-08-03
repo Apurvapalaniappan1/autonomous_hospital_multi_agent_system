@@ -1,5 +1,7 @@
 # Autonomous Hospital Multi-Agent System
 
+[![Tests](https://github.com/Apurvapalaniappan1/autonomous_hospital_multi_agent_system/actions/workflows/tests.yml/badge.svg)](https://github.com/Apurvapalaniappan1/autonomous_hospital_multi_agent_system/actions/workflows/tests.yml)
+
 A hospital simulation in which SPADE-BDI agents coordinate medicine delivery, emergency response, patient search, and cleaning tasks in a dynamic grid environment.
 
 The project combines AgentSpeak reasoning, BFS navigation, local perception, priority-based task interruption, and inter-agent communication. It includes automated behavioural tests and multi-seed performance evaluation.
