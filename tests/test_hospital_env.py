@@ -22,7 +22,7 @@ class HospitalEnvTests(unittest.TestCase):
     def test_nurse_delivers_medicine(self):
         env = HospitalEnv(num_cleaners=3, seed=7)
 
-        for _ in range(40):
+        for _ in range(120):
             env.nurse_step()
             self.assert_valid_robot_positions(env)
 
@@ -51,6 +51,28 @@ class HospitalEnvTests(unittest.TestCase):
         self.assertLess(env.medicine_delivery_times[0], 120)
         self.assertGreaterEqual(env.medicine_delivery_times[1], 120)
         self.assertLess(env.medicine_delivery_times[1], 240)
+
+    def test_patient_location_requires_local_perception(self):
+        env = HospitalEnv(num_cleaners=0, seed=7)
+        env.patient_pos = (8, 8)
+
+        # The patient is unknown while outside the one-cell radius.
+        env.nurse_pos = (1, 1)
+
+        self.assertFalse(env.update_nurse_patient_knowledge())
+        self.assertIsNone(env.nurse_known_patient_pos)
+
+        # Diagonal adjacency is within the specified perception radius.
+        env.nurse_pos = (7, 7)
+
+        self.assertTrue(env.update_nurse_patient_knowledge())
+        self.assertEqual(env.nurse_known_patient_pos, (8, 8))
+
+        # A remembered location is cleared after the nurse observes it empty.
+        env.patient_pos = (2, 8)
+
+        self.assertFalse(env.update_nurse_patient_knowledge())
+        self.assertIsNone(env.nurse_known_patient_pos)
 
     def test_nurse_prioritizes_and_resolves_emergency(self):
         env = HospitalEnv(num_cleaners=3, seed=7)

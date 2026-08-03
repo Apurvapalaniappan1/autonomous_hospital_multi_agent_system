@@ -64,6 +64,10 @@ class HospitalEnv:
         self.medicine_delivered = False
         self.medicine_delivery_times = []
         self.last_medicine_schedule_step = 0
+        # The nurse discovers the patient through local perception.
+        self.nurse_known_patient_pos = None
+        self.patient_search_index = 0
+        self.patient_search_route = self.build_patient_search_route()
 
     @property
     def current_hour(self) -> int:
@@ -92,6 +96,24 @@ class HospitalEnv:
             return True
 
         return False
+
+    def build_patient_search_route(self) -> list[Position]:
+        route = []
+
+        # Serpentine coverage visits every walkable interior cell.
+        for y in range(1, self.height - 1):
+            x_values = range(1, self.width - 1)
+
+            if y % 2 == 0:
+                x_values = reversed(range(1, self.width - 1))
+
+            for x in x_values:
+                position = (x, y)
+
+                if not self.is_wall(position):
+                    route.append(position)
+
+        return route
 
     @property
     def walls(self) -> Set[Position]:
@@ -395,7 +417,7 @@ class HospitalEnv:
             return self.patient_pos != old_pos
 
         return False
-    
+
     # Random emergency generation
     def trigger_emergency_randomly(
         self,
@@ -430,7 +452,7 @@ class HospitalEnv:
             return True
 
         return False
-    
+
     def resolve_emergency(self) -> bool:
         if not self.emergency_active:
             return False
@@ -497,7 +519,7 @@ class HospitalEnv:
             neighbors.append(next_pos)
 
         return neighbors
-    
+
     # Perception within one-cell radius
     def perceive(self, position: Position) -> dict:
         perception = {
@@ -538,6 +560,59 @@ class HospitalEnv:
                         perception["robots"].append((robot_name, cell))
 
         return perception
+
+    def update_nurse_patient_knowledge(self) -> bool:
+        perception = self.perceive(self.nurse_pos)
+        detected_patient = perception["patient"]
+
+        if detected_patient is not None:
+            self.nurse_known_patient_pos = detected_patient
+            return True
+
+        # Forget a stale remembered position after checking its vicinity.
+        if self.nurse_known_patient_pos is not None:
+            known_x, known_y = self.nurse_known_patient_pos
+            nurse_x, nurse_y = self.nurse_pos
+
+            known_position_is_visible = (
+                abs(known_x - nurse_x) <= 1
+                and abs(known_y - nurse_y) <= 1
+            )
+
+            if known_position_is_visible:
+                self.nurse_known_patient_pos = None
+
+        return False
+
+    def search_for_patient(self) -> bool:
+        if self.nurse_known_patient_pos is not None:
+            return False
+
+        route_length = len(self.patient_search_route)
+
+        for _ in range(route_length):
+            target = self.patient_search_route[self.patient_search_index]
+
+            if self.nurse_pos == target:
+                self.patient_search_index = (
+                    self.patient_search_index + 1
+                ) % route_length
+                continue
+
+            path = self.find_path(
+                self.nurse_pos,
+                target,
+                robot_name="nurse",
+            )
+
+            if len(path) >= 2:
+                return self.move_robot_towards("nurse", target)
+
+            self.patient_search_index = (
+                self.patient_search_index + 1
+            ) % route_length
+
+        return False
 
     def find_path(
         self,
@@ -631,12 +706,26 @@ class HospitalEnv:
             return
 
         if self.nurse_has_medicine:
+            self.update_nurse_patient_knowledge()
+
+            if self.nurse_known_patient_pos is None:
+                self.nurse_goal = "find_patient"
+                self.search_for_patient()
+                return
+
             self.nurse_goal = "deliver_medicine"
 
-            if self.nurse_pos != self.patient_pos:
-                self.move_robot_towards("nurse", self.patient_pos)
-            else:
+            if self.nurse_pos != self.nurse_known_patient_pos:
+                self.move_robot_towards(
+                    "nurse",
+                    self.nurse_known_patient_pos,
+                )
+            elif self.nurse_pos == self.patient_pos:
                 self.deliver_medicine()
+            else:
+                # The patient moved after being detected.
+                self.nurse_known_patient_pos = None
+                self.nurse_goal = "find_patient"
 
             return
 
@@ -697,7 +786,7 @@ class HospitalEnv:
 
         # If no dirty tiles exist, cleaner waits
         return
-    
+
     # ASCII visualization
     def render_ascii(self) -> None:
         for y in range(self.height):
