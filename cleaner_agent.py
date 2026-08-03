@@ -2,17 +2,6 @@ from spade_bdi.bdi import BDIAgent
 
 
 class CleanerAgent(BDIAgent):
-    STATE_BELIEFS = {
-        "at_trash",
-        "dirty_available",
-        "load_empty",
-        "load_full",
-        "load_one",
-        "on_dirty_tile",
-        "target_assigned",
-        "two_peers",
-    }
-
     def __init__(self, jid, password, env, cleaner_name):
         self.env = env
         self.cleaner_name = cleaner_name

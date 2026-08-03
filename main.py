@@ -63,7 +63,6 @@ async def main(steps, delay):
         ]
         cleaner.configure_peers(peer_jids)
 
-    agents = [nurse, *cleaners]
     started_agents = []
 
     print(f"Nurse agent: {nurse.jid}")

@@ -2,19 +2,6 @@ from spade_bdi.bdi import BDIAgent
 
 
 class NurseAgent(BDIAgent):
-    STATE_BELIEFS = {
-        "at_medicine",
-        "at_patient",
-        "at_phone",
-        "emergency",
-        "emergency_responding",
-        "has_medicine",
-        "medicine_delivered",
-        "medicine_due",
-        "patient_known",
-        "waiting_for_instructions",
-    }
-
     def __init__(self, jid, password, env):
         self.env = env
         super().__init__(jid, password, "nurse_logic.asl")
