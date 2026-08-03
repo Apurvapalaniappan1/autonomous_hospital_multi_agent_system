@@ -110,11 +110,14 @@ Results can be regenerated with:
 
 ```bash
 python evaluation.py
-````markdown
+```
+
 The demonstration figures can be regenerated from verified simulation scenarios with:
 
 ```bash
 python generate_demo_images.py
+```
+
 
 ## Automated Tests
 
@@ -207,8 +210,12 @@ Each agent connects using a distinct XMPP resource:
 ├── nurse_logic.asl
 ├── requirements.txt
 └── tests/
-    ├── test_agent_logic.py
-    └── test_hospital_env.py
+        ├── test_agent_logic.py
+        └── test_hospital_env.py
+```
+
+## Technologies
+
 
 ## Technologies
 
