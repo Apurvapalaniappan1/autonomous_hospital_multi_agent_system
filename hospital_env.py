@@ -14,6 +14,10 @@ class HospitalEnv:
         "east": (1, 0),
     }
 
+    STEPS_PER_HOUR = 10
+    MEDICINE_HOURS = (0, 12)
+    INSTRUCTION_WAIT_STEPS = 3
+
     def __init__(self, num_cleaners: int = 3, seed: Optional[int] = 7):
         self.width = 10
         self.height = 10
@@ -41,16 +45,81 @@ class HospitalEnv:
             cleaner_name: 0 for cleaner_name in self.cleaner_positions
         }
 
+        # One active dirty-tile reservation per cleaning robot.
+        self.cleaner_targets: Dict[str, Optional[Position]] = {
+            cleaner_name: None
+            for cleaner_name in self.cleaner_positions
+        }
+
         # Simulation state
         self.time_step = 0
         self.emergency_active = False
+        self.emergency_phase = None
         self.emergency_start_time = None
+        self.staff_called_time = None
         self.last_emergency_time = -100
         self.patient_waiting_times = []
+        self.emergency_event_times = []
+        self.interrupted_nurse_goal = None
         self.nurse_has_medicine = False
         self.cleanliness_history = []
         self.nurse_goal = None
+
+        # Medicine is first due at 00:00, then every 12 simulation hours.
+        self.medicine_due = True
         self.medicine_delivered = False
+        self.medicine_delivery_times = []
+        self.last_medicine_schedule_step = 0
+        # The nurse discovers the patient through local perception.
+        self.nurse_known_patient_pos = None
+        self.patient_search_index = 0
+        self.patient_search_route = self.build_patient_search_route()
+
+    @property
+    def current_hour(self) -> int:
+        return (self.time_step // self.STEPS_PER_HOUR) % 24
+
+    @property
+    def current_minute(self) -> int:
+        step_within_hour = self.time_step % self.STEPS_PER_HOUR
+        return step_within_hour * (60 // self.STEPS_PER_HOUR)
+
+    @property
+    def current_time(self) -> str:
+        return f"{self.current_hour:02d}:{self.current_minute:02d}"
+
+    def update_medicine_schedule(self) -> bool:
+        medicine_time_reached = (
+            self.current_hour in self.MEDICINE_HOURS
+            and self.current_minute == 0
+        )
+        new_schedule = self.time_step != self.last_medicine_schedule_step
+
+        if medicine_time_reached and new_schedule:
+            self.medicine_due = True
+            self.medicine_delivered = False
+            self.last_medicine_schedule_step = self.time_step
+            return True
+
+        return False
+
+    def build_patient_search_route(self) -> list[Position]:
+        route = []
+
+        # Serpentine coverage visits every walkable interior cell.
+        for y in range(1, self.height - 1):
+            x_values = range(1, self.width - 1)
+
+            if y % 2 == 0:
+                x_values = reversed(range(1, self.width - 1))
+
+            for x in x_values:
+                position = (x, y)
+
+                if not self.is_wall(position):
+                    route.append(position)
+
+        return route
 
     @property
     def walls(self) -> Set[Position]:
@@ -199,7 +268,11 @@ class HospitalEnv:
 
     # Nurse actions
     def pickup_medicine(self) -> bool:
-        if self.nurse_pos == self.medicine_pos and not self.nurse_has_medicine:
+        if (
+            self.nurse_pos == self.medicine_pos
+            and self.medicine_due
+            and not self.nurse_has_medicine
+        ):
             self.nurse_has_medicine = True
             return True
 
@@ -208,22 +281,43 @@ class HospitalEnv:
     def deliver_medicine(self) -> bool:
         if self.nurse_pos == self.patient_pos and self.nurse_has_medicine:
             self.nurse_has_medicine = False
+            self.medicine_due = False
             self.medicine_delivered = True
+            self.medicine_delivery_times.append(self.time_step)
             return True
 
         return False
 
     def call_staff(self) -> bool:
-        if self.nurse_pos == self.phone_pos and self.emergency_active:
-            print(f"[EMERGENCY] Nurse called staff from phone at {self.nurse_pos}")
-            resolved = self.resolve_emergency()
-
-            if resolved:
-                print(f"[EMERGENCY] Waiting time history: {self.patient_waiting_times}")
-
-            return resolved
+        if (
+            self.nurse_pos == self.phone_pos
+            and self.emergency_active
+            and self.emergency_phase == "responding"
+        ):
+            self.emergency_phase = "waiting"
+            self.staff_called_time = self.time_step
+            print(
+                f"[EMERGENCY] Nurse called staff from phone "
+                f"at {self.nurse_pos}"
+            )
+            return True
 
         return False
+
+    def wait_for_instructions(self) -> bool:
+        if (
+            not self.emergency_active
+            or self.emergency_phase != "waiting"
+            or self.staff_called_time is None
+        ):
+            return False
+
+        waited_steps = self.time_step - self.staff_called_time
+
+        if waited_steps >= self.INSTRUCTION_WAIT_STEPS:
+            return self.resolve_emergency()
+
+        return True
 
     # Cleaner actions
     def pickup_garbage(self, cleaner_name: str) -> bool:
@@ -235,6 +329,11 @@ class HospitalEnv:
         if pos in self.dirty_tiles and self.cleaner_loads[cleaner_name] < 2:
             self.dirty_tiles.remove(pos)
             self.cleaner_loads[cleaner_name] += 1
+
+            for name, target in self.cleaner_targets.items():
+                if target == pos:
+                    self.cleaner_targets[name] = None
+
             return True
 
         return False
@@ -250,6 +349,84 @@ class HospitalEnv:
             return True
 
         return False
+
+    def release_cleaner_target(self, cleaner_name: str) -> None:
+        if cleaner_name not in self.cleaner_targets:
+            raise ValueError(f"Unknown cleaner name: {cleaner_name}")
+
+        self.cleaner_targets[cleaner_name] = None
+
+    def assign_cleaner_target(
+        self,
+        cleaner_name: str,
+        excluded_targets: Optional[Set[Position]] = None,
+    ) -> Optional[Position]:
+        if cleaner_name not in self.cleaner_positions:
+            raise ValueError(f"Unknown cleaner name: {cleaner_name}")
+
+        excluded_targets = excluded_targets or set()
+
+        # Remove reservations for garbage that no longer exists.
+        for name, target in self.cleaner_targets.items():
+            if target is not None and target not in self.dirty_tiles:
+                self.cleaner_targets[name] = None
+
+        current_target = self.cleaner_targets[cleaner_name]
+
+        if (
+            current_target in self.dirty_tiles
+            and current_target not in excluded_targets
+        ):
+            return current_target
+
+        self.cleaner_targets[cleaner_name] = None
+
+        reserved_by_others = {
+            target
+            for name, target in self.cleaner_targets.items()
+            if name != cleaner_name and target is not None
+        }
+
+        candidates = (
+            self.dirty_tiles
+            - reserved_by_others
+            - excluded_targets
+        )
+
+        cleaner_pos = self.cleaner_positions[cleaner_name]
+        reachable_targets = []
+
+        for target in sorted(candidates):
+            path = self.find_path(
+                cleaner_pos,
+                target,
+                robot_name=cleaner_name,
+            )
+
+            if path:
+                reachable_targets.append((len(path), target))
+
+        if not reachable_targets:
+            return None
+
+        _, selected_target = min(reachable_targets)
+        self.cleaner_targets[cleaner_name] = selected_target
+        return selected_target
+
+    def move_cleaner_to_target(self, cleaner_name: str) -> bool:
+        target = self.cleaner_targets.get(cleaner_name)
+
+        if target is None:
+            return False
+
+        if target not in self.dirty_tiles:
+            self.release_cleaner_target(cleaner_name)
+            return False
+
+        if self.cleaner_positions[cleaner_name] == target:
+            return False
+
+        return self.move_robot_towards(cleaner_name, target)
 
     # Perception within one grid cell in all directions
     def get_percepts(self, robot_name: str) -> list[str]:
@@ -329,7 +506,7 @@ class HospitalEnv:
             return self.patient_pos != old_pos
 
         return False
-    
+
     # Random emergency generation
     def trigger_emergency_randomly(
         self,
@@ -346,27 +523,55 @@ class HospitalEnv:
             and self.rng.random() < probability
         ):
             self.emergency_active = True
+            self.emergency_phase = "responding"
             self.emergency_start_time = self.time_step
-            print(f"[EMERGENCY] Emergency triggered at time step {self.time_step}")
+            self.emergency_event_times.append(self.time_step)
+
+            if self.nurse_has_medicine:
+                self.interrupted_nurse_goal = "deliver_medicine"
+            elif self.medicine_due:
+                self.interrupted_nurse_goal = "collect_medicine"
+            else:
+                self.interrupted_nurse_goal = "idle"
+
+            print(
+                f"[EMERGENCY] Emergency triggered at "
+                f"time step {self.time_step}"
+            )
             return True
 
         return False
-    
+
     def resolve_emergency(self) -> bool:
-        if self.emergency_active:
-            wait_time = self.time_step - self.emergency_start_time
-            self.patient_waiting_times.append(wait_time)
-            print(f"[EMERGENCY] Emergency resolved. Patient waited {wait_time} steps.")
-            self.emergency_active = False
-            self.emergency_start_time = None
-            self.last_emergency_time = self.time_step
-            return True
+        if not self.emergency_active:
+            return False
 
-        return False
+        wait_time = self.time_step - self.emergency_start_time
+        self.patient_waiting_times.append(wait_time)
+
+        print(
+            f"[EMERGENCY] Emergency resolved. "
+            f"Patient waited {wait_time} steps."
+        )
+        print(
+            f"[EMERGENCY] Waiting time history: "
+            f"{self.patient_waiting_times}"
+        )
+
+        self.emergency_active = False
+        self.emergency_phase = None
+        self.emergency_start_time = None
+        self.staff_called_time = None
+        self.last_emergency_time = self.time_step
+
+        self.nurse_goal = self.interrupted_nurse_goal
+        self.interrupted_nurse_goal = None
+        return True
 
     # Environment update per simulation step
     def step_environment(self, garbage_interval: int = 5) -> None:
         self.time_step += 1
+        self.update_medicine_schedule()
 
         self.move_patient_randomly()
         self.trigger_emergency_randomly()
@@ -403,7 +608,7 @@ class HospitalEnv:
             neighbors.append(next_pos)
 
         return neighbors
-    
+
     # Perception within one-cell radius
     def perceive(self, position: Position) -> dict:
         perception = {
@@ -444,6 +649,59 @@ class HospitalEnv:
                         perception["robots"].append((robot_name, cell))
 
         return perception
+
+    def update_nurse_patient_knowledge(self) -> bool:
+        perception = self.perceive(self.nurse_pos)
+        detected_patient = perception["patient"]
+
+        if detected_patient is not None:
+            self.nurse_known_patient_pos = detected_patient
+            return True
+
+        # Forget a stale remembered position after checking its vicinity.
+        if self.nurse_known_patient_pos is not None:
+            known_x, known_y = self.nurse_known_patient_pos
+            nurse_x, nurse_y = self.nurse_pos
+
+            known_position_is_visible = (
+                abs(known_x - nurse_x) <= 1
+                and abs(known_y - nurse_y) <= 1
+            )
+
+            if known_position_is_visible:
+                self.nurse_known_patient_pos = None
+
+        return False
+
+    def search_for_patient(self) -> bool:
+        if self.nurse_known_patient_pos is not None:
+            return False
+
+        route_length = len(self.patient_search_route)
+
+        for _ in range(route_length):
+            target = self.patient_search_route[self.patient_search_index]
+
+            if self.nurse_pos == target:
+                self.patient_search_index = (
+                    self.patient_search_index + 1
+                ) % route_length
+                continue
+
+            path = self.find_path(
+                self.nurse_pos,
+                target,
+                robot_name="nurse",
+            )
+
+            if len(path) >= 2:
+                return self.move_robot_towards("nurse", target)
+
+            self.patient_search_index = (
+                self.patient_search_index + 1
+            ) % route_length
+
+        return False
 
     def find_path(
         self,
@@ -499,48 +757,81 @@ class HospitalEnv:
     # Autonomous nurse decision function
     def nurse_step(self):
         """
-        One autonomous nurse decision.
+        Execute one nurse decision.
 
         Priority:
-        1. Emergency: go to phone and call staff
-        2. Get medicine: go to medicine location and pick up medicine
-        3. Deliver medicine: go to patient and deliver medicine
+        1. Respond to an emergency and wait for instructions.
+        2. Collect medicine when a scheduled delivery is due.
+        3. Locate the patient and deliver carried medicine.
+        4. Remain idle when no task is pending.
         """
 
-        # Emergency has highest priority
         if self.emergency_active:
-            if self.nurse_pos != self.phone_pos:
-                self.move_robot_towards("nurse", self.phone_pos)
-            else:
-                self.call_staff()
+            self.nurse_goal = "emergency"
+
+            # Supports deterministic tests that activate an emergency directly.
+            if self.emergency_phase is None:
+                self.emergency_phase = "responding"
+
+            if self.emergency_phase == "responding":
+                if self.nurse_pos != self.phone_pos:
+                    self.move_robot_towards("nurse", self.phone_pos)
+                else:
+                    self.call_staff()
+
+            elif self.emergency_phase == "waiting":
+                self.wait_for_instructions()
+
             return
 
-        # Medicine task
-        if not self.nurse_has_medicine and not self.medicine_delivered:
+        if self.medicine_due and not self.nurse_has_medicine:
+            self.nurse_goal = "collect_medicine"
+
             if self.nurse_pos != self.medicine_pos:
                 self.move_robot_towards("nurse", self.medicine_pos)
             else:
                 self.pickup_medicine()
+
             return
 
-        # Deliver medicine
         if self.nurse_has_medicine:
-            if self.nurse_pos != self.patient_pos:
-                self.move_robot_towards("nurse", self.patient_pos)
-            else:
+            self.update_nurse_patient_knowledge()
+
+            if self.nurse_known_patient_pos is None:
+                self.nurse_goal = "find_patient"
+                self.search_for_patient()
+                return
+
+            self.nurse_goal = "deliver_medicine"
+
+            if self.nurse_pos != self.nurse_known_patient_pos:
+                self.move_robot_towards(
+                    "nurse",
+                    self.nurse_known_patient_pos,
+                )
+            elif self.nurse_pos == self.patient_pos:
                 self.deliver_medicine()
+            else:
+                # The patient moved after being detected.
+                self.nurse_known_patient_pos = None
+                self.nurse_goal = "find_patient"
+
             return
-    
+
+        self.nurse_goal = "idle"
+
     # Autonomous cleaner decision function
     def cleaner_step(self, cleaner_name: str):
         """
-        One autonomous cleaner decision.
+        Execute one cleaner decision.
 
         Priority:
-        1. If carrying 2 pieces of garbage, go to trash can and drop garbage.
-        2. If standing on a dirty tile, pick up garbage.
-        3. If dirty tiles exist, move toward the nearest dirty tile.
-        4. If no dirty tiles exist, stay idle.
+        1. Drop carried garbage when already at the trash station.
+        2. Return to the trash station when carrying two pieces.
+        3. Collect garbage from the current tile.
+        4. Reserve and approach an unclaimed dirty tile.
+        5. Deposit a partial load when no target remains.
+        6. Remain idle when no work is pending.
         """
 
         if cleaner_name not in self.cleaner_positions:
@@ -549,44 +840,37 @@ class HospitalEnv:
         cleaner_pos = self.cleaner_positions[cleaner_name]
         cleaner_load = self.cleaner_loads[cleaner_name]
 
-        # If cleaner is already at the trash can, drop any carried garbage immediately
         if cleaner_pos == self.phone_pos and cleaner_load > 0:
+            self.release_cleaner_target(cleaner_name)
             self.drop_garbage(cleaner_name)
             return
 
-        # If the cleaner is full, go to trash can and empty load
         if cleaner_load >= 2:
-            if cleaner_pos != self.phone_pos:
-                self.move_robot_towards(cleaner_name, self.phone_pos)
-            else:
-                self.drop_garbage(cleaner_name)
+            self.release_cleaner_target(cleaner_name)
+            self.move_robot_towards(
+                cleaner_name,
+                self.phone_pos,
+            )
             return
 
-        # If cleaner is standing on dirty tile, pick it up
         if cleaner_pos in self.dirty_tiles:
             self.pickup_garbage(cleaner_name)
             return
 
-        # If there are dirty tiles, move toward the nearest reachable dirty tile
-        if self.dirty_tiles:
-            nearest_dirty = None
-            shortest_path = None
+        target = self.assign_cleaner_target(cleaner_name)
 
-            for dirty_pos in self.dirty_tiles:
-                path = self.find_path(cleaner_pos, dirty_pos, robot_name=cleaner_name)
-
-                if path and (shortest_path is None or len(path) < len(shortest_path)):
-                    shortest_path = path
-                    nearest_dirty = dirty_pos
-
-            if nearest_dirty is not None:
-                self.move_robot_towards(cleaner_name, nearest_dirty)
-
+        if target is not None:
+            self.move_cleaner_to_target(cleaner_name)
             return
 
-        # If no dirty tiles exist, cleaner waits
-        return
-    
+        if cleaner_load > 0:
+            self.release_cleaner_target(cleaner_name)
+            self.move_robot_towards(
+                cleaner_name,
+                self.phone_pos,
+            )
+            return
+
     # ASCII visualization
     def render_ascii(self) -> None:
         for y in range(self.height):
